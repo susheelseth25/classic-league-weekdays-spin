@@ -1,0 +1,1 @@
+# classic-league-weekdays-spin
