@@ -54,13 +54,13 @@ def is_weekend():
 
 def is_spin_window():
     now = now_msk()
-    return now.hour == 1 and 30 <= now.minute < 60
+    return now.hour == 23 and 0 <= now.minute < 60   # 23:00–23:59 MSK
 
 def is_event_in_spin_window(end_time):
     if not end_time:
         return False
     start = end_time - timedelta(minutes=60)
-    return start.hour == 1 and 30 <= start.minute < 60
+    return start.hour == 23 and 0 <= start.minute < 60   # event starts 23:00–23:59 MSK
 
 def is_active_window():
     if not event_end_time:
@@ -198,7 +198,6 @@ async def finish_pending_draw_if_needed():
         await run_draw()
 
 async def scan_recent_events():
-    # Limited startup scan - only sets end time if it matches spin window, no capture post
     global event_end_time
     if is_weekend() or already_drew_today():
         return
