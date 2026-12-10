@@ -1,4 +1,3 @@
-
 import discord
 from discord.ext import commands, tasks
 import random
@@ -42,15 +41,16 @@ event_end_time = None
 draw_done = False
 current_draw_number = 0
 draw_history = []
-daily_winners = {}  # date_str -> count
+daily_winners = {}
 weekly_winners = 0
 last_week_reset = None
+last_draw_date = None
 
 def now_msk():
     return datetime.now(MSK)
 
 def is_weekend():
-    return now_msk().weekday() >= 5  # 5=Sat, 6=Sun
+    return now_msk().weekday() >= 5
 
 def is_spin_window():
     now = now_msk()
@@ -71,6 +71,11 @@ def is_cl(member):
             return True
     return False
 
+def already_drew_today():
+    global last_draw_date
+    today = now_msk().date()
+    return last_draw_date == today
+
 def save_state():
     data = {
         "registered_players": list(registered_players),
@@ -81,7 +86,8 @@ def save_state():
         "draw_history": draw_history,
         "daily_winners": daily_winners,
         "weekly_winners": weekly_winners,
-        "last_week_reset": last_week_reset.isoformat() if last_week_reset else None
+        "last_week_reset": last_week_reset.isoformat() if last_week_reset else None,
+        "last_draw_date": last_draw_date.isoformat() if last_draw_date else None
     }
     try:
         with open(STATE_FILE, "w") as f:
@@ -91,7 +97,7 @@ def save_state():
 
 def load_state():
     global registered_players, present_during_event, event_end_time, draw_done
-    global current_draw_number, draw_history, daily_winners, weekly_winners, last_week_reset
+    global current_draw_number, draw_history, daily_winners, weekly_winners, last_week_reset, last_draw_date
     if not os.path.exists(STATE_FILE):
         return
     try:
@@ -112,6 +118,9 @@ def load_state():
         reset_str = data.get("last_week_reset")
         if reset_str:
             last_week_reset = datetime.fromisoformat(reset_str)
+        date_str = data.get("last_draw_date")
+        if date_str:
+            last_draw_date = datetime.fromisoformat(date_str).date()
         print(f"Loaded state: Draw #{current_draw_number}")
     except Exception as e:
         print("Failed to load state:", e)
@@ -123,7 +132,7 @@ def check_weekly_reset():
         weekly_winners = 0
         daily_winners = {}
         last_week_reset = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        if last_week_reset.weekday() != 0:  # Reset on Monday
+        if last_week_reset.weekday() != 0:
             last_week_reset -= timedelta(days=last_week_reset.weekday())
         save_state()
 
@@ -178,14 +187,14 @@ def start_new_draw():
     print(f"Started new draw #{current_draw_number}")
 
 async def finish_pending_draw_if_needed():
-    if event_end_time and not draw_done and now_msk() >= event_end_time:
+    if event_end_time and not draw_done and now_msk() >= event_end_time and is_spin_window() and not already_drew_today():
         print("Finishing pending draw from previous run")
         await run_draw()
 
 async def scan_recent_events():
     global event_end_time
     channel = bot.get_channel(APOLLO_CHANNEL_ID)
-    if not channel or is_weekend():
+    if not channel or is_weekend() or already_drew_today():
         return
     try:
         async for message in channel.history(limit=30):
@@ -234,6 +243,8 @@ async def process_thread_updates(thread):
 
 async def scan_thread(thread):
     global registered_players, event_end_time, draw_done
+    if already_drew_today():
+        return
     try:
         best_message = None
         max_mentions = 0
@@ -253,7 +264,7 @@ async def scan_thread(thread):
 
 async def track_voice_presence():
     global present_during_event
-    if is_weekend() or not registered_players or draw_done or not event_end_time:
+    if is_weekend() or already_drew_today() or not registered_players or draw_done or not event_end_time:
         return
     if not is_active_window():
         return
@@ -281,7 +292,7 @@ async def on_ready():
 
 @bot.event
 async def on_thread_create(thread):
-    if is_weekend() or thread.parent_id != APOLLO_CHANNEL_ID:
+    if is_weekend() or already_drew_today() or thread.parent_id != APOLLO_CHANNEL_ID:
         return
     try:
         await thread.join()
@@ -292,7 +303,7 @@ async def on_thread_create(thread):
 
 @bot.event
 async def on_message(message):
-    if is_weekend():
+    if is_weekend() or already_drew_today():
         return
     if message.author.bot and message.author.id != APOLLO_BOT_ID:
         return
@@ -329,7 +340,7 @@ async def on_message(message):
 
 @tasks.loop(minutes=1)
 async def check_event_end():
-    if is_weekend():
+    if is_weekend() or already_drew_today():
         return
     await track_voice_presence()
     save_state()
@@ -341,8 +352,8 @@ async def check_event_end():
         await run_draw()
 
 async def run_draw():
-    global draw_done, present_during_event, draw_history, daily_winners, weekly_winners
-    if is_weekend():
+    global draw_done, present_during_event, draw_history, daily_winners, weekly_winners, last_draw_date
+    if is_weekend() or already_drew_today():
         return
     check_weekly_reset()
     today = now_msk().strftime("%Y-%m-%d")
@@ -408,6 +419,7 @@ async def run_draw():
         "winners": winners_list
     })
     draw_done = True
+    last_draw_date = now_msk().date()
     present_during_event.clear()
     save_state()
 
@@ -483,11 +495,12 @@ async def cancel(ctx):
 
 @bot.command()
 async def reset(ctx):
-    global registered_players, present_during_event, event_end_time, draw_done
+    global registered_players, present_during_event, event_end_time, draw_done, last_draw_date
     registered_players = set()
     present_during_event = set()
     event_end_time = None
     draw_done = False
+    last_draw_date = None
     save_state()
     await ctx.send("Reset.")
 
