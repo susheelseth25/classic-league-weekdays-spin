@@ -56,6 +56,12 @@ def is_spin_window():
     now = now_msk()
     return now.hour == 1 and 30 <= now.minute < 60
 
+def is_event_in_spin_window(end_time):
+    if not end_time:
+        return False
+    start = end_time - timedelta(minutes=60)
+    return start.hour == 1 and 30 <= start.minute < 60
+
 def is_active_window():
     if not event_end_time:
         return False
@@ -187,30 +193,26 @@ def start_new_draw():
     print(f"Started new draw #{current_draw_number}")
 
 async def finish_pending_draw_if_needed():
-    if event_end_time and not draw_done and now_msk() >= event_end_time and is_spin_window() and not already_drew_today():
+    if event_end_time and not draw_done and now_msk() >= event_end_time and is_spin_window() and not already_drew_today() and is_event_in_spin_window(event_end_time):
         print("Finishing pending draw from previous run")
         await run_draw()
 
 async def scan_recent_events():
+    # Limited startup scan - only sets end time if it matches spin window, no capture post
     global event_end_time
+    if is_weekend() or already_drew_today():
+        return
     channel = bot.get_channel(APOLLO_CHANNEL_ID)
-    if not channel or is_weekend() or already_drew_today():
+    if not channel:
         return
     try:
-        async for message in channel.history(limit=30):
+        async for message in channel.history(limit=15):
             if message.author.id == APOLLO_BOT_ID:
                 end_time = parse_end_time(message.content)
-                if end_time:
+                if end_time and is_event_in_spin_window(end_time):
                     event_end_time = end_time
                     save_state()
                     break
-        threads = await channel.guild.active_threads()
-        apollo_threads = [t for t in threads if t.parent_id == APOLLO_CHANNEL_ID]
-        if apollo_threads:
-            newest = max(apollo_threads, key=lambda t: t.created_at or datetime.min)
-            await newest.join()
-            await asyncio.sleep(3)
-            await scan_thread(newest)
     except Exception as e:
         print("Startup scan error:", e)
 
@@ -253,9 +255,12 @@ async def scan_thread(thread):
                 max_mentions = len(message.mentions)
                 best_message = message
         if best_message and max_mentions >= 2:
+            end_time = parse_end_time(best_message.content)
+            if not is_event_in_spin_window(end_time):
+                return
             registered_players = {m.id for m in best_message.mentions}
             draw_done = False
-            event_end_time = parse_end_time(best_message.content) or event_end_time
+            event_end_time = end_time or event_end_time
             await process_thread_updates(thread)
             save_state()
             await announce_capture(len(registered_players))
@@ -266,7 +271,7 @@ async def track_voice_presence():
     global present_during_event
     if is_weekend() or already_drew_today() or not registered_players or draw_done or not event_end_time:
         return
-    if not is_active_window():
+    if not is_active_window() or not is_event_in_spin_window(event_end_time):
         return
     now = now_msk()
     if now > event_end_time:
@@ -311,7 +316,7 @@ async def on_message(message):
         await bot.process_commands(message)
     if message.channel.id == APOLLO_CHANNEL_ID and message.author.id == APOLLO_BOT_ID:
         end_time = parse_end_time(message.content)
-        if end_time:
+        if end_time and is_event_in_spin_window(end_time):
             start_new_draw()
             global event_end_time
             event_end_time = end_time
@@ -348,12 +353,12 @@ async def check_event_end():
     print(f"CHECK | now={now.strftime('%H:%M')} | end={event_end_time} | done={draw_done}")
     if not registered_players or draw_done or not event_end_time:
         return
-    if now >= event_end_time and is_spin_window():
+    if now >= event_end_time and is_spin_window() and is_event_in_spin_window(event_end_time):
         await run_draw()
 
 async def run_draw():
     global draw_done, present_during_event, draw_history, daily_winners, weekly_winners, last_draw_date
-    if is_weekend() or already_drew_today():
+    if is_weekend() or already_drew_today() or not is_event_in_spin_window(event_end_time):
         return
     check_weekly_reset()
     today = now_msk().strftime("%Y-%m-%d")
